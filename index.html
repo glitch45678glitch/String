@@ -1,0 +1,922 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,user-scalable=no,maximum-scale=1.0">
+<title>AR Elastic Strings</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#000;font-family:'Segoe UI',system-ui,-apple-system,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+
+#app{position:relative;width:100%;height:100%}
+
+#cameraVideo{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);z-index:1}
+
+#effectCanvas{position:absolute;top:0;left:0;width:100%;height:100%;transform:scaleX(-1);z-index:2;pointer-events:none}
+
+#debugCanvas{position:absolute;top:0;left:0;width:100%;height:100%;transform:scaleX(-1);z-index:3;pointer-events:none;display:none}
+
+/* Loading Screen */
+#loadingScreen{position:absolute;top:0;left:0;width:100%;height:100%;z-index:100;background:linear-gradient(135deg,#0a0a1a 0%,#1a0a2e 50%,#0a1a2e 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;transition:opacity 0.6s ease}
+#loadingScreen.hidden{opacity:0;pointer-events:none}
+.loader{width:60px;height:60px;border:3px solid rgba(255,255,255,0.1);border-top-color:#0ff;border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#loadingText{color:#fff;margin-top:24px;font-size:16px;opacity:0.8;text-align:center;line-height:1.6}
+#loadingSubtext{color:rgba(255,255,255,0.5);margin-top:8px;font-size:13px}
+.loading-title{font-size:28px;font-weight:700;background:linear-gradient(90deg,#0ff,#f0f,#ff0);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text;margin-bottom:30px;letter-spacing:1px}
+
+/* Status Bar */
+#statusBar{position:absolute;top:0;left:0;right:0;z-index:10;padding:12px 16px;padding-top:max(12px,env(safe-area-inset-top));display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none}
+#statusText{color:rgba(255,255,255,0.85);font-size:14px;text-shadow:0 1px 4px rgba(0,0,0,0.7);max-width:70%;line-height:1.4;transition:all 0.3s ease}
+#fpsCounter{color:rgba(255,255,255,0.5);font-size:12px;font-family:'Courier New',monospace;text-shadow:0 1px 3px rgba(0,0,0,0.7);cursor:pointer;pointer-events:auto;padding:4px 8px;border-radius:4px;background:rgba(0,0,0,0.2)}
+#fpsCounter:active{background:rgba(0,0,0,0.4)}
+
+/* Control Panel */
+#controls{position:absolute;bottom:0;left:0;right:0;z-index:10;padding:16px;padding-bottom:max(16px,env(safe-area-inset-bottom));display:flex;justify-content:center;align-items:center;gap:12px}
+.ctrl-btn{width:52px;height:52px;border-radius:50%;border:1.5px solid rgba(255,255,255,0.25);background:rgba(0,0,0,0.35);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:#fff;font-size:22px;display:flex;align-items:center;justify-content:center;cursor:pointer;transition:all 0.2s ease;outline:none;-webkit-tap-highlight-color:transparent;position:relative}
+.ctrl-btn:hover{background:rgba(255,255,255,0.15);border-color:rgba(255,255,255,0.4)}
+.ctrl-btn:active{transform:scale(0.9);background:rgba(255,255,255,0.25)}
+.ctrl-btn.active{border-color:#0ff;box-shadow:0 0 15px rgba(0,255,255,0.3);background:rgba(0,255,255,0.15)}
+.ctrl-btn .label{position:absolute;bottom:-20px;font-size:9px;white-space:nowrap;opacity:0.6;letter-spacing:0.5px;text-transform:uppercase}
+
+/* Toast */
+#toast{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:50;background:rgba(0,0,0,0.7);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);color:#fff;padding:12px 24px;border-radius:25px;font-size:15px;font-weight:500;opacity:0;transition:opacity 0.3s ease;pointer-events:none;text-align:center;border:1px solid rgba(255,255,255,0.1);min-width:160px}
+#toast.show{opacity:1}
+
+/* Error overlay */
+#errorOverlay{position:absolute;top:0;left:0;width:100%;height:100%;z-index:90;background:rgba(0,0,0,0.85);display:none;flex-direction:column;align-items:center;justify-content:center;color:#fff;padding:30px;text-align:center}
+#errorOverlay h2{color:#f44;margin-bottom:16px;font-size:22px}
+#errorOverlay p{opacity:0.7;line-height:1.6;max-width:400px;font-size:14px}
+#errorOverlay button{margin-top:24px;padding:12px 32px;background:#0ff;color:#000;border:none;border-radius:25px;font-size:15px;font-weight:600;cursor:pointer}
+
+/* Responsive */
+@media(max-width:380px){
+  .ctrl-btn{width:44px;height:44px;font-size:18px}
+  #controls{gap:8px;padding:10px}
+}
+@media(min-width:768px){
+  .ctrl-btn{width:58px;height:58px;font-size:24px}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <video id="cameraVideo" autoplay playsinline muted></video>
+  <canvas id="effectCanvas"></canvas>
+  <canvas id="debugCanvas"></canvas>
+
+  <!-- Loading Screen -->
+  <div id="loadingScreen">
+    <div class="loading-title">AR Elastic Strings</div>
+    <div class="loader"></div>
+    <div id="loadingText">Initializing hand tracking...</div>
+    <div id="loadingSubtext">This may take a moment on first load</div>
+  </div>
+
+  <!-- Status Bar -->
+  <div id="statusBar">
+    <div id="statusText">Initializing...</div>
+    <div id="fpsCounter" title="Long-press for debug">-- FPS</div>
+  </div>
+
+  <!-- Controls -->
+  <div id="controls">
+    <button class="ctrl-btn" id="btnCamera" title="Toggle Camera">
+      📷<span class="label">Camera</span>
+    </button>
+    <button class="ctrl-btn" id="btnColor" title="Color Scheme">
+      🎨<span class="label">Color</span>
+    </button>
+    <button class="ctrl-btn" id="btnDensity" title="String Density">
+      🕸️<span class="label">Density</span>
+    </button>
+    <button class="ctrl-btn" id="btnSnap" title="Toggle Snap">
+      ✂️<span class="label">Snap</span>
+    </button>
+    <button class="ctrl-btn" id="btnMode" title="String Mode">
+      🔗<span class="label">Mode</span>
+    </button>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast"></div>
+
+  <!-- Error Overlay -->
+  <div id="errorOverlay">
+    <h2>⚠️ Error</h2>
+    <p id="errorMessage">Something went wrong.</p>
+    <button onclick="location.reload()">Retry</button>
+  </div>
+</div>
+
+<!-- MediaPipe Dependencies -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<script>
+/* ================================================================
+ *  AR ELASTIC STRINGS — Full Interactive Camera Effect
+ *  Real-time hand tracking + elastic string physics + neon glow
+ * ================================================================ */
+
+// ─────────────────── CONFIGURATION ───────────────────
+const CONFIG = {
+  camera: { width: 640, height: 480, facingMode: 'user' },
+  tracking: { maxHands: 2, modelComplexity: 1, minDetection: 0.6, minTracking: 0.55 },
+  smoothing: 0.55,                // EMA factor (higher = smoother, more lag)
+  physics: { stiffness: 180, damping: 10, restRatio: 0.08 },
+  strings: { count: 15, maxCount: 35, snapEnabled: true, snapThreshold: 0.55 },
+  particles: { max: 150, emitRate: 2, baseSize: 10, life: 0.6 },
+  glow: { intensity: 1.4, outerBlur: 28, midBlur: 12, coreBlur: 5 },
+  render: { subdivisions: 22, trailLength: 4 }
+};
+
+// ─────────────────── FINGERTIP INDICES ───────────────────
+const TIPS   = [4, 8, 12, 16, 20];
+const BASES  = [2, 5, 9, 13, 17];
+const WRIST  = 0;
+const HAND_CONNECTIONS = [
+  [0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[0,9],[9,10],[10,11],[11,12],
+  [0,13],[13,14],[14,15],[15,16],[0,17],[17,18],[18,19],[19,20],[5,9],[9,13],[13,17]
+];
+
+// ─────────────────── COLOR SCHEMES ───────────────────
+const COLOR_SCHEMES = [
+  {
+    name: 'Neon Rainbow',
+    colors: [[255,0,128],[255,100,0],[255,255,0],[0,255,80],[0,200,255],[128,0,255],[255,0,255]]
+  },
+  {
+    name: 'Cyan · Magenta',
+    colors: [[0,255,255],[255,0,255],[100,100,255],[0,200,200],[200,0,200]]
+  },
+  {
+    name: 'Fire',
+    colors: [[255,30,0],[255,120,0],[255,220,0],[255,60,0],[255,180,50]]
+  },
+  {
+    name: 'Ice',
+    colors: [[150,200,255],[0,130,255],[200,230,255],[0,255,255],[80,160,255]]
+  },
+  {
+    name: 'Matrix',
+    colors: [[0,255,0],[0,200,50],[50,255,100],[0,180,30],[30,255,80]]
+  },
+  {
+    name: 'Sunset',
+    colors: [[255,50,100],[255,150,50],[200,50,150],[255,200,80],[255,80,60]]
+  },
+  {
+    name: 'Pure White',
+    colors: [[255,255,255],[220,230,255],[255,255,240]]
+  }
+];
+
+const STRING_MODES = ['both', 'intra', 'inter', 'web'];
+
+// ─────────────────── UTILITY ───────────────────
+function lerp(a, b, t) { return a + (b - a) * t; }
+function dist2D(x1, y1, x2, y2) { const dx=x1-x2, dy=y1-y2; return Math.sqrt(dx*dx+dy*dy); }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function colorAt(scheme, t) {
+  const c = scheme.colors;
+  if (c.length === 1) return c[0];
+  const s = t * (c.length - 1);
+  const i = Math.floor(s);
+  const f = s - i;
+  const a = c[Math.min(i, c.length-1)];
+  const b = c[Math.min(i+1, c.length-1)];
+  return [lerp(a[0],b[0],f)|0, lerp(a[1],b[1],f)|0, lerp(a[2],b[2],f)|0];
+}
+
+// ─────────────────── SPRING PHYSICS ───────────────────
+class SpringPhysics {
+  constructor(stiffness = 180, damping = 10) {
+    this.k = stiffness;
+    this.d = damping;
+  }
+  force(cx, cy, tx, ty, vx, vy) {
+    const dx = tx - cx, dy = ty - cy;
+    const dist = Math.sqrt(dx*dx + dy*dy) || 0.0001;
+    const nx = dx/dist, ny = dy/dist;
+    const springF = this.k * dist;
+    const dampF  = this.d * (vx*nx + vy*ny);
+    const f = springF - dampF;
+    return [nx * f, ny * f];
+  }
+  catenary(sx, sy, ex, ey, subdivisions, tension, time) {
+    const pts = [];
+    const dx = ex - sx, dy = ey - sy;
+    const len = Math.sqrt(dx*dx + dy*dy) || 0.001;
+    const px = -dy / len, py = dx / len;          // perpendicular
+    const sag = (1 - tension) * len * 0.18;
+    for (let i = 0; i <= subdivisions; i++) {
+      const t = i / subdivisions;
+      let x = sx + dx * t;
+      let y = sy + dy * t;
+      // parabolic sag
+      const s = sag * 4 * t * (1 - t);
+      x += px * s;
+      y += py * s;
+      // wave perturbation
+      const wave = (1 - tension) * 0.004 * Math.sin(t * Math.PI * 3 + time * 4);
+      const wave2 = (1 - tension) * 0.002 * Math.sin(t * Math.PI * 5 - time * 2.5);
+      x += px * (wave + wave2);
+      y += py * (wave + wave2);
+      pts.push({ x, y });
+    }
+    return pts;
+  }
+  tension(curLen, restLen) {
+    const stretch = curLen / Math.max(restLen, 0.001);
+    return clamp((stretch - 1) / 4, 0, 1);
+  }
+}
+
+// ─────────────────── ELASTIC STRING ───────────────────
+class ElasticString {
+  constructor(id, sx, sy, ex, ey, spring) {
+    this.id = id;
+    this.spring = spring;
+    // current smoothed
+    this.cx = sx; this.cy = sy;
+    this.dx = ex; this.dy = ey;
+    // targets
+    this.tx = sx; this.ty = sy;
+    this.ux = ex; this.uy = ey;
+    // velocity
+    this.vsx = 0; this.vsy = 0;
+    this.vex = 0; this.vey = 0;
+    // state
+    this.color = [0,255,255];
+    this.opacity = 0;
+    this.tension = 0;
+    this.length = 0;
+    this.thickness = 3;
+    this.snapped = false;
+    this.snapCool = 0;
+    this.restLen = dist2D(sx,sy,ex,ey) * CONFIG.physics.restRatio;
+    this.curve = [];
+    this.age = 0;
+  }
+  updateEndpoints(sx, sy, ex, ey, dt) {
+    this.tx = sx; this.ty = sy;
+    this.ux = ex; this.uy = ey;
+    // spring force on start
+    const [fsx, fsy] = this.spring.force(this.cx, this.cy, this.tx, this.ty, this.vsx, this.vsy);
+    this.vsx += fsx * dt; this.vsy += fsy * dt;
+    // spring force on end
+    const [fex, fey] = this.spring.force(this.dx, this.dy, this.ux, this.uy, this.vex, this.vey);
+    this.vex += fex * dt; this.vey += fey * dt;
+    // integrate
+    this.cx += this.vsx * dt; this.cy += this.vsy * dt;
+    this.dx += this.vex * dt; this.dy += this.vey * dt;
+    // blend toward target
+    const sm = Math.min(1, 0.18 * dt * 60);
+    this.cx += (this.tx - this.cx) * sm;
+    this.cy += (this.ty - this.cy) * sm;
+    this.dx += (this.ux - this.dx) * sm;
+    this.dy += (this.uy - this.dy) * sm;
+    // dampen
+    const damp = Math.max(0, 1 - this.spring.d * dt * 0.12);
+    this.vsx *= damp; this.vsy *= damp;
+    this.vex *= damp; this.vey *= damp;
+    // metrics
+    this.length = dist2D(this.cx, this.cy, this.dx, this.dy);
+    this.tension = this.spring.tension(this.length, this.restLen);
+    this.thickness = Math.max(1, 5 - this.tension * 3.5);
+    this.age += dt;
+    // snap cooldown
+    if (this.snapped) { this.snapCool -= dt; if (this.snapCool <= 0) this.snapped = false; }
+  }
+  buildCurve(time) {
+    if (this.snapped || this.opacity <= 0.01) { this.curve = []; return; }
+    this.curve = this.spring.catenary(
+      this.cx, this.cy, this.dx, this.dy,
+      CONFIG.render.subdivisions, this.tension, time
+    );
+  }
+  fadeIn(dt)  { if (!this.snapped) this.opacity = Math.min(1, this.opacity + 4 * dt); }
+  fadeOut(dt) { this.opacity = Math.max(0, this.opacity - 3 * dt); }
+  snap() { this.snapped = true; this.snapCool = 0.6; this.opacity = 0; }
+  dead() { return this.opacity <= 0.005 && !this.snapped; }
+}
+
+// ─────────────────── PARTICLE SYSTEM ───────────────────
+class ParticleSystem {
+  constructor(max) {
+    this.max = max;
+    this.particles = [];
+  }
+  emit(x, y, color, count=1, size=8, life=0.5, spread=0.012) {
+    for (let i = 0; i < count && this.particles.length < this.max; i++) {
+      this.particles.push({
+        x: x + (Math.random()-0.5)*spread,
+        y: y + (Math.random()-0.5)*spread,
+        vx: (Math.random()-0.5)*spread*3,
+        vy: (Math.random()-0.5)*spread*3,
+        r: color[0], g: color[1], b: color[2],
+        a: 1, life, maxLife: life,
+        size: size + Math.random()*size*0.4
+      });
+    }
+  }
+  update(dt) {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) { this.particles.splice(i, 1); continue; }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 0.015 * dt;
+      p.vx *= (1 - 2.5 * dt);
+      p.vy *= (1 - 2.5 * dt);
+      const r = p.life / p.maxLife;
+      p.a = r * r;
+    }
+  }
+}
+
+// ─────────────────── EFFECT MANAGER ───────────────────
+class EffectManager {
+  constructor() {
+    this.spring = new SpringPhysics(CONFIG.physics.stiffness, CONFIG.physics.damping);
+    this.particles = new ParticleSystem(CONFIG.particles.max);
+    this.strings = new Map();         // id → ElasticString
+    this.colorIndex = 0;
+    this.stringMode = 0;              // index into STRING_MODES
+    this.time = 0;
+  }
+  get scheme()     { return COLOR_SCHEMES[this.colorIndex]; }
+  get modeName()   { return STRING_MODES[this.stringMode]; }
+
+  update(hands, dt) {
+    this.time += dt;
+    if (!hands || hands.length === 0) {
+      this.strings.forEach(s => s.fadeOut(dt));
+      for (const [id, s] of this.strings) { if (s.dead()) this.strings.delete(id); }
+      this.particles.update(dt);
+      return;
+    }
+    const connections = this._connections(hands);
+    const seen = new Set();
+
+    for (const conn of connections) {
+      const { id, sx, sy, ex, ey, t } = conn;
+      seen.add(id);
+      let s = this.strings.get(id);
+      if (!s) {
+        s = new ElasticString(id, sx, sy, ex, ey, this.spring);
+        this.strings.set(id, s);
+      }
+      s.updateEndpoints(sx, sy, ex, ey, dt);
+      s.color = colorAt(this.scheme, t);
+      if (CONFIG.strings.snapEnabled && s.length > CONFIG.strings.snapThreshold) {
+        // Emit snap particles
+        const mx = (s.cx+s.dx)/2, my = (s.cy+s.dy)/2;
+        this.particles.emit(mx, my, s.color, 8, CONFIG.particles.baseSize, 0.4, 0.03);
+        s.snap();
+      } else {
+        s.fadeIn(dt);
+      }
+      s.buildCurve(this.time);
+    }
+    // fade out removed
+    for (const [id, s] of this.strings) {
+      if (!seen.has(id)) { s.fadeOut(dt); if (s.dead()) this.strings.delete(id); else s.buildCurve(this.time); }
+    }
+    // particles at fingertips
+    this._emitParticles(hands, dt);
+    this.particles.update(dt);
+  }
+
+  _connections(hands) {
+    const conns = [];
+    const mode = this.modeName;
+    let ci = 0;
+    const maxC = CONFIG.strings.count;
+
+    // intra-hand strings
+    if (mode === 'both' || mode === 'intra' || mode === 'web') {
+      for (let h = 0; h < hands.length && conns.length < maxC; h++) {
+        const lm = hands[h];
+        for (let i = 0; i < TIPS.length && conns.length < maxC; i++) {
+          for (let j = i + 1; j < TIPS.length && conns.length < maxC; j++) {
+            const a = lm[TIPS[i]], b = lm[TIPS[j]];
+            conns.push({ id: `H${h}_${TIPS[i]}_${TIPS[j]}`, sx:a.x, sy:a.y, ex:b.x, ey:b.y, t: ci++/(maxC||1) });
+          }
+        }
+        // tip to wrist (for web mode or high density)
+        if (mode === 'web' || CONFIG.strings.count > 18) {
+          for (let i = 0; i < TIPS.length && conns.length < maxC; i++) {
+            const a = lm[TIPS[i]], b = lm[WRIST];
+            conns.push({ id: `H${h}_${TIPS[i]}_W`, sx:a.x, sy:a.y, ex:b.x, ey:b.y, t: ci++/(maxC||1) });
+          }
+        }
+        // base to tip
+        if (mode === 'web') {
+          for (let i = 0; i < TIPS.length && conns.length < maxC; i++) {
+            const a = lm[TIPS[i]], b = lm[BASES[i]];
+            conns.push({ id: `H${h}_${TIPS[i]}_B${i}`, sx:a.x, sy:a.y, ex:b.x, ey:b.y, t: ci++/(maxC||1) });
+          }
+        }
+      }
+    }
+    // inter-hand strings
+    if ((mode === 'both' || mode === 'inter') && hands.length >= 2) {
+      const h0 = hands[0], h1 = hands[1];
+      for (let i = 0; i < TIPS.length && conns.length < maxC; i++) {
+        const a = h0[TIPS[i]], b = h1[TIPS[i]];
+        conns.push({ id: `X_${TIPS[i]}_${TIPS[i]}`, sx:a.x, sy:a.y, ex:b.x, ey:b.y, t: ci++/(maxC||1) });
+      }
+      // cross
+      if (CONFIG.strings.count > 12) {
+        for (let i = 0; i < TIPS.length - 1 && conns.length < maxC; i++) {
+          const a = h0[TIPS[i]], b = h1[TIPS[i+1]];
+          conns.push({ id: `X_${TIPS[i]}_${TIPS[i+1]}`, sx:a.x, sy:a.y, ex:b.x, ey:b.y, t: ci++/(maxC||1) });
+        }
+      }
+      // wrist-wrist
+      if (conns.length < maxC) {
+        const a = h0[WRIST], b = h1[WRIST];
+        conns.push({ id: 'X_W_W', sx:a.x, sy:a.y, ex:b.x, ey:b.y, t: ci++/(maxC||1) });
+      }
+    }
+    return conns.slice(0, maxC);
+  }
+
+  _emitParticles(hands, dt) {
+    for (let h = 0; h < hands.length; h++) {
+      const lm = hands[h];
+      for (let i = 0; i < TIPS.length; i++) {
+        const tip = lm[TIPS[i]];
+        const col = colorAt(this.scheme, i / TIPS.length);
+        if (Math.random() < CONFIG.particles.emitRate * dt * 60) {
+          this.particles.emit(tip.x, tip.y, col, 1, CONFIG.particles.baseSize, CONFIG.particles.life, 0.008);
+        }
+      }
+    }
+    // particles along tense strings
+    for (const s of this.strings.values()) {
+      if (s.tension > 0.4 && s.opacity > 0.3 && Math.random() < 0.3) {
+        const mx = (s.cx+s.dx)/2 + (Math.random()-0.5)*0.03;
+        const my = (s.cy+s.dy)/2 + (Math.random()-0.5)*0.03;
+        this.particles.emit(mx, my, s.color, 1, CONFIG.particles.baseSize*0.5, 0.3, 0.005);
+      }
+    }
+  }
+
+  nextColor()   { this.colorIndex = (this.colorIndex + 1) % COLOR_SCHEMES.length; return this.scheme.name; }
+  nextMode()    { this.stringMode = (this.stringMode + 1) % STRING_MODES.length; return this.modeName; }
+  cycleDensity() {
+    const steps = [8, 15, 22, 30];
+    const i = steps.findIndex(s => CONFIG.strings.count <= s);
+    CONFIG.strings.count = steps[(i+1) % steps.length];
+    return CONFIG.strings.count;
+  }
+  toggleSnap() { CONFIG.strings.snapEnabled = !CONFIG.strings.snapEnabled; return CONFIG.strings.snapEnabled; }
+}
+
+// ─────────────────── RENDERER ───────────────────
+class Renderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
+    this.W = 0; this.H = 0;
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+  }
+  resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.W = this.canvas.clientWidth;
+    this.H = this.canvas.clientHeight;
+    this.canvas.width  = this.W * dpr;
+    this.canvas.height = this.H * dpr;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  clear() {
+    this.ctx.clearRect(0, 0, this.W, this.H);
+  }
+  render(effectMgr) {
+    this.clear();
+    const ctx = this.ctx;
+    const W = this.W, H = this.H;
+
+    // ── Render strings ──
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (const s of effectMgr.strings.values()) {
+      if (s.curve.length < 2 || s.opacity <= 0.01) continue;
+      this._drawString(ctx, s, W, H);
+    }
+
+    // ── Render particles ──
+    this._drawParticles(ctx, effectMgr.particles.particles, W, H);
+
+    // ── Render fingertip nodes ──
+    // (handled implicitly by particle glow)
+  }
+
+  _drawString(ctx, s, W, H) {
+    const pts = s.curve;
+    const [r, g, b] = s.color;
+    const op = s.opacity;
+    const tn = s.tension;
+    const gi = CONFIG.glow.intensity;
+
+    const buildPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x * W, pts[0].y * H);
+      for (let i = 1; i < pts.length - 1; i++) {
+        const xc = (pts[i].x + pts[i+1].x) / 2 * W;
+        const yc = (pts[i].y + pts[i+1].y) / 2 * H;
+        ctx.quadraticCurveTo(pts[i].x * W, pts[i].y * H, xc, yc);
+      }
+      const last = pts[pts.length - 1];
+      ctx.lineTo(last.x * W, last.y * H);
+    };
+
+    // Pass 1: Outer glow (additive)
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.shadowBlur = CONFIG.glow.outerBlur * (0.8 + tn * 0.6) * gi;
+    ctx.shadowColor = `rgb(${r},${g},${b})`;
+    ctx.strokeStyle = `rgba(${r},${g},${b},${(0.12 * op * gi).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1, (12 - tn * 8) * op);
+    buildPath(); ctx.stroke();
+
+    // Pass 2: Mid glow
+    ctx.shadowBlur = CONFIG.glow.midBlur * gi;
+    ctx.strokeStyle = `rgba(${r},${g},${b},${(0.35 * op * gi).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.8, (6 - tn * 3) * op);
+    buildPath(); ctx.stroke();
+
+    // Pass 3: Bright core
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.shadowBlur = CONFIG.glow.coreBlur * gi;
+    ctx.shadowColor = `rgba(${r},${g},${b},0.9)`;
+    const br = Math.min(255, r + 90), bg = Math.min(255, g + 90), bb = Math.min(255, b + 90);
+    ctx.strokeStyle = `rgba(${br},${bg},${bb},${op.toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.5, (2.8 - tn * 1.2) * op);
+    buildPath(); ctx.stroke();
+
+    // Pass 4: Ultra-bright center line (thin white-ish core)
+    if (op > 0.5) {
+      ctx.shadowBlur = 3;
+      ctx.shadowColor = `rgba(255,255,255,0.5)`;
+      const wr = Math.min(255, r + 180), wg = Math.min(255, g + 180), wb = Math.min(255, b + 180);
+      ctx.strokeStyle = `rgba(${wr},${wg},${wb},${(op * 0.6).toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.3, (1.2 - tn * 0.4) * op);
+      buildPath(); ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Connection nodes at endpoints
+    this._drawNode(ctx, pts[0].x * W, pts[0].y * H, r, g, b, op, tn);
+    this._drawNode(ctx, pts[pts.length-1].x * W, pts[pts.length-1].y * H, r, g, b, op, tn);
+  }
+
+  _drawNode(ctx, x, y, r, g, b, opacity, tension) {
+    const size = (4 + tension * 3) * opacity;
+    if (size < 0.5) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+
+    // Outer glow
+    ctx.shadowBlur = 18;
+    ctx.shadowColor = `rgb(${r},${g},${b})`;
+    ctx.fillStyle = `rgba(${r},${g},${b},${(0.4 * opacity).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(x, y, size * 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Core
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = `rgba(${Math.min(255,r+120)},${Math.min(255,g+120)},${Math.min(255,b+120)},${opacity.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(x, y, size * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  _drawParticles(ctx, particles, W, H) {
+    if (particles.length === 0) return;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (const p of particles) {
+      if (p.a < 0.02) continue;
+      const x = p.x * W, y = p.y * H;
+      const sz = p.size * p.a;
+      if (sz < 0.3) continue;
+
+      ctx.shadowBlur = sz * 3;
+      ctx.shadowColor = `rgb(${p.r},${p.g},${p.b})`;
+      ctx.fillStyle = `rgba(${p.r},${p.g},${p.b},${(p.a * 0.7).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(0.5, sz * 0.5), 0, Math.PI * 2);
+      ctx.fill();
+
+      // Bright center
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = `rgba(${Math.min(255,p.r+150)},${Math.min(255,p.g+150)},${Math.min(255,p.b+150)},${(p.a * 0.5).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(0.3, sz * 0.2), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+}
+
+// ─────────────────── DEBUG RENDERER ───────────────────
+class DebugRenderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.visible = false;
+  }
+  resize(w, h) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = w * dpr;
+    this.canvas.height = h * dpr;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.W = w; this.H = h;
+  }
+  toggle() {
+    this.visible = !this.visible;
+    this.canvas.style.display = this.visible ? 'block' : 'none';
+    if (!this.visible) this.ctx.clearRect(0, 0, this.W, this.H);
+    return this.visible;
+  }
+  render(hands) {
+    if (!this.visible || !hands) return;
+    const ctx = this.ctx, W = this.W, H = this.H;
+    ctx.clearRect(0, 0, W, H);
+    for (const lm of hands) {
+      // Connections
+      ctx.strokeStyle = 'rgba(0,255,0,0.4)';
+      ctx.lineWidth = 1.5;
+      for (const [a, b] of HAND_CONNECTIONS) {
+        ctx.beginPath();
+        ctx.moveTo(lm[a].x * W, lm[a].y * H);
+        ctx.lineTo(lm[b].x * W, lm[b].y * H);
+        ctx.stroke();
+      }
+      // Landmarks
+      for (let i = 0; i < lm.length; i++) {
+        const isTip = TIPS.includes(i);
+        ctx.fillStyle = isTip ? '#0ff' : '#0f0';
+        ctx.beginPath();
+        ctx.arc(lm[i].x * W, lm[i].y * H, isTip ? 5 : 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+}
+
+// ─────────────────── HAND TRACKER ───────────────────
+class HandTracker {
+  constructor() {
+    this.hands = null;           // latest tracking result (array of landmark arrays)
+    this.smoothed = [];          // smoothed copies
+    this.ready = false;
+    this.mpHands = null;
+  }
+  async init(videoEl) {
+    return new Promise((resolve, reject) => {
+      try {
+        this.mpHands = new Hands({
+          locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+        });
+        this.mpHands.setOptions({
+          maxNumHands: CONFIG.tracking.maxHands,
+          modelComplexity: CONFIG.tracking.modelComplexity,
+          minDetectionConfidence: CONFIG.tracking.minDetection,
+          minTrackingConfidence: CONFIG.tracking.minTracking
+        });
+        this.mpHands.onResults(r => this._onResults(r));
+
+        this.camera = new Camera(videoEl, {
+          onFrame: async () => { await this.mpHands.send({ image: videoEl }); },
+          facingMode: CONFIG.camera.facingMode,
+          width: CONFIG.camera.width,
+          height: CONFIG.camera.height
+        });
+        this.camera.start().then(() => { this.ready = true; resolve(); }).catch(reject);
+      } catch (e) { reject(e); }
+    });
+  }
+  _onResults(results) {
+    if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+      this.hands = null;
+      return;
+    }
+    const raw = results.multiHandLandmarks.map(lm =>
+      lm.map(p => ({ x: p.x, y: p.y, z: p.z }))
+    );
+    this._smooth(raw);
+    this.hands = this.smoothed.map(h => h.map(p => ({...p})));
+  }
+  _smooth(raw) {
+    const a = CONFIG.smoothing;
+    while (this.smoothed.length < raw.length) {
+      this.smoothed.push(raw[this.smoothed.length].map(p => ({...p})));
+    }
+    while (this.smoothed.length > raw.length) this.smoothed.pop();
+
+    for (let h = 0; h < raw.length; h++) {
+      for (let i = 0; i < raw[h].length; i++) {
+        const s = this.smoothed[h][i], r = raw[h][i];
+        s.x = s.x * a + r.x * (1 - a);
+        s.y = s.y * a + r.y * (1 - a);
+        s.z = s.z * a + r.z * (1 - a);
+      }
+    }
+  }
+  destroy() {
+    if (this.camera) this.camera.stop?.();
+    if (this.mpHands) this.mpHands.close?.();
+  }
+}
+
+// ─────────────────── TOAST ───────────────────
+function showToast(msg, dur = 1400) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => el.classList.remove('show'), dur);
+}
+
+// ─────────────────── MAIN APPLICATION ───────────────────
+class App {
+  constructor() {
+    this.videoEl    = document.getElementById('cameraVideo');
+    this.effectCvs  = document.getElementById('effectCanvas');
+    this.debugCvs   = document.getElementById('debugCanvas');
+    this.loadScreen = document.getElementById('loadingScreen');
+    this.statusEl   = document.getElementById('statusText');
+    this.fpsEl      = document.getElementById('fpsCounter');
+    this.errorEl    = document.getElementById('errorOverlay');
+    this.errorMsg   = document.getElementById('errorMessage');
+
+    this.tracker     = new HandTracker();
+    this.effectMgr   = new EffectManager();
+    this.renderer    = new Renderer(this.effectCvs);
+    this.debugRender = new DebugRenderer(this.debugCvs);
+
+    this.running = false;
+    this.lastTime = 0;
+    this.frameCount = 0;
+    this.fpsTime = 0;
+    this.fps = 0;
+
+    this._bindControls();
+    this._init();
+  }
+
+  async _init() {
+    try {
+      this._setLoading('Loading hand tracking model...');
+      await this.tracker.init(this.videoEl);
+      this._setLoading('Starting camera...');
+
+      // Give camera a moment to stabilize
+      await new Promise(r => setTimeout(r, 500));
+
+      this.loadScreen.classList.add('hidden');
+      setTimeout(() => { this.loadScreen.style.display = 'none'; }, 600);
+
+      this.running = true;
+      this.lastTime = performance.now();
+      this.fpsTime = this.lastTime;
+      this._loop(this.lastTime);
+
+      this.statusEl.textContent = '🖐  Show your hands to the camera';
+    } catch (e) {
+      console.error('Init failed:', e);
+      this._showError(`Failed to initialize: ${e.message || e}\n\nMake sure you're using HTTPS and have granted camera permission.`);
+    }
+  }
+
+  _setLoading(text) {
+    document.getElementById('loadingText').textContent = text;
+  }
+
+  _showError(msg) {
+    this.loadScreen.style.display = 'none';
+    this.errorEl.style.display = 'flex';
+    this.errorMsg.textContent = msg;
+  }
+
+  _loop(now) {
+    if (!this.running) return;
+    requestAnimationFrame(t => this._loop(t));
+
+    const dt = Math.min((now - this.lastTime) / 1000, 1/15);  // cap at ~15fps delta
+    this.lastTime = now;
+
+    // FPS
+    this.frameCount++;
+    if (now - this.fpsTime >= 1000) {
+      this.fps = this.frameCount;
+      this.frameCount = 0;
+      this.fpsTime = now;
+      this.fpsEl.textContent = `${this.fps} FPS`;
+    }
+
+    // Update effect manager with latest tracking
+    this.effectMgr.update(this.tracker.hands, dt);
+
+    // Render
+    this.renderer.render(this.effectMgr);
+
+    // Debug
+    if (this.debugRender.visible) {
+      this.debugRender.render(this.tracker.hands);
+    }
+
+    // Update status
+    this._updateStatus();
+  }
+
+  _updateStatus() {
+    const h = this.tracker.hands;
+    if (!h)              this.statusEl.textContent = '🖐  Show your hands to the camera';
+    else if (h.length>=2) this.statusEl.textContent = `✨  Two hands · ${this.effectMgr.scheme.name}`;
+    else                  this.statusEl.textContent = `🖐  One hand · ${this.effectMgr.scheme.name}`;
+  }
+
+  _bindControls() {
+    // Color scheme
+    document.getElementById('btnColor').addEventListener('click', () => {
+      const name = this.effectMgr.nextColor();
+      showToast(`🎨 ${name}`);
+    });
+
+    // String density
+    document.getElementById('btnDensity').addEventListener('click', () => {
+      const n = this.effectMgr.cycleDensity();
+      showToast(`🕸️ Strings: ${n}`);
+    });
+
+    // Snap toggle
+    const btnSnap = document.getElementById('btnSnap');
+    btnSnap.addEventListener('click', () => {
+      const on = this.effectMgr.toggleSnap();
+      btnSnap.classList.toggle('active', on);
+      showToast(on ? '✂️ Snap ON' : '✂️ Snap OFF');
+    });
+    btnSnap.classList.toggle('active', CONFIG.strings.snapEnabled);
+
+    // String mode
+    document.getElementById('btnMode').addEventListener('click', () => {
+      const mode = this.effectMgr.nextMode();
+      const labels = { both:'Both Hands', intra:'Same Hand', inter:'Cross Hands', web:'Full Web' };
+      showToast(`🔗 ${labels[mode]}`);
+    });
+
+    // Camera toggle (front/back or start/stop)
+    document.getElementById('btnCamera').addEventListener('click', () => {
+      // For simplicity, reload with toggled camera
+      // In production, you'd re-init the camera
+      showToast('📷 Restarting...');
+      setTimeout(() => location.reload(), 400);
+    });
+
+    // Debug mode (long-press FPS)
+    let pressTimer = null;
+    this.fpsEl.addEventListener('pointerdown', () => {
+      pressTimer = setTimeout(() => {
+        const on = this.debugRender.toggle();
+        if (on) {
+          this.debugRender.resize(this.effectCvs.clientWidth, this.effectCvs.clientHeight);
+        }
+        showToast(on ? '🐛 Debug ON' : '🐛 Debug OFF');
+      }, 600);
+    });
+    this.fpsEl.addEventListener('pointerup',   () => clearTimeout(pressTimer));
+    this.fpsEl.addEventListener('pointerleave', () => clearTimeout(pressTimer));
+
+    // Resize
+    window.addEventListener('resize', () => {
+      this.renderer.resize();
+      if (this.debugRender.visible) {
+        this.debugRender.resize(this.effectCvs.clientWidth, this.effectCvs.clientHeight);
+      }
+    });
+  }
+}
+
+// ─────────────────── START ───────────────────
+window.addEventListener('DOMContentLoaded', () => { new App(); });
+</script>
+</body>
+</html>
